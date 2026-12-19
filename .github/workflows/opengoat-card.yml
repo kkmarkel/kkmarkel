@@ -1,0 +1,80 @@
+name: Refresh OpenGoat card
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/scripts/render-opengoat-card.cjs'
+      - '.github/scripts/render-opengoat-card.test.cjs'
+      - '.github/workflows/opengoat-card.yml'
+      - 'opengoat-card.png'
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/opengoat-pw-1.66.1" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/opengoat-pw-1.66.1/browsers" "$RUNNER_TEMP/opengoat-pw-1.66.1/node_modules/.bin/playwright" install --with-deps chromium --only-shell
+
+      - name: Run renderer tests
+        run: node --test .github/scripts/render-opengoat-card.test.cjs
+
+      - name: Render card
+        env:
+          NODE_PATH: ${{ runner.temp }}/opengoat-pw-1.66.1/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/opengoat-pw-1.66.1/browsers
+        run: |
+          mkdir -p "$RUNNER_TEMP/opengoat-card"
+          node .github/scripts/render-opengoat-card.cjs "$RUNNER_TEMP/opengoat-card/opengoat-card.png"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: opengoat-card
+          path: ${{ runner.temp }}/opengoat-card/opengoat-card.png
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: render
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Require exact main ref
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: opengoat-card
+          path: ${{ runner.temp }}/opengoat-card
+
+      - name: Commit changed card
+        run: |
+          card="$RUNNER_TEMP/opengoat-card/opengoat-card.png"
+          test -s "$card"
+          if cmp -s "$card" opengoat-card.png; then
+            echo 'OpenGoat card is unchanged'
+            exit 0
+          fi
+          install -m 644 "$card" opengoat-card.png
+          git add -- opengoat-card.png
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit --only -m 'Update OpenGoat profile card' -- opengoat-card.png
+          git push origin HEAD:main
